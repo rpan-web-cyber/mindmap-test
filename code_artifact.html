@@ -1,0 +1,1668 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Майндкарта — Интерактивная доска</title>
+  <!-- Tailwind CSS для чистого современного интерфейса -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Шрифт Inter -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      background-color: #f8fafc;
+      color: #0f172a;
+      user-select: none;
+    }
+
+    /* Бесконечная доска с точечной сеткой */
+    #viewport {
+      position: fixed;
+      inset: 0;
+      overflow: hidden;
+      cursor: grab;
+      background-color: #f8fafc;
+      background-image: radial-gradient(#cbd5e1 1.25px, transparent 1.25px);
+      background-size: 24px 24px;
+      touch-action: none;
+    }
+
+    #viewport.panning {
+      cursor: grabbing;
+    }
+
+    #viewport.link-mode {
+      cursor: crosshair;
+    }
+
+    /* Контейнер мира, который масштабируется и перемещается */
+    #world {
+      position: absolute;
+      top: 0;
+      left: 0;
+      transform-origin: 0 0;
+      will-change: transform;
+    }
+
+    /* SVG слой для линий связей */
+    #edges-svg {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 1px;
+      height: 1px;
+      overflow: visible;
+      pointer-events: none;
+      z-index: 1;
+    }
+
+    /* HTML слой для узлов и стикеров */
+    #nodes-layer {
+      position: absolute;
+      top: 0;
+      left: 0;
+      z-index: 2;
+    }
+
+    /* Узел майндкарты (рамка с округлёнными углами) */
+    .mm-node {
+      position: absolute;
+      min-width: 150px;
+      max-width: 320px;
+      min-height: 52px;
+      border-radius: 14px;
+      border-width: 2px;
+      border-style: solid;
+      padding: 12px 18px;
+      box-shadow: 0 4px 12px -2px rgba(15, 23, 42, 0.07), 0 2px 4px -1px rgba(15, 23, 42, 0.04);
+      transition: box-shadow 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+      cursor: grab;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .mm-node:hover {
+      box-shadow: 0 10px 20px -4px rgba(15, 23, 42, 0.1), 0 4px 6px -2px rgba(15, 23, 42, 0.05);
+    }
+
+    .mm-node.selected {
+      box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.28), 0 10px 22px -4px rgba(15, 23, 42, 0.12);
+    }
+
+    .mm-node.dragging {
+      cursor: grabbing;
+      z-index: 50;
+    }
+
+    .mm-node.drop-target {
+      box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.45), 0 10px 22px -4px rgba(15, 23, 42, 0.14);
+      transform: scale(1.03);
+    }
+
+    /* Редактируемый текст внутри узла */
+    .mm-node-text {
+      width: 100%;
+      text-align: center;
+      font-size: 15px;
+      font-weight: 500;
+      line-height: 1.4;
+      outline: none;
+      word-break: break-word;
+      white-space: pre-wrap;
+      cursor: inherit;
+    }
+
+    .mm-node-text[contenteditable="true"] {
+      user-select: text;
+      cursor: text;
+    }
+
+    /* Точки-плюсики для вытягивания веток */
+    .mm-handle {
+      position: absolute;
+      width: 22px;
+      height: 22px;
+      border-radius: 9999px;
+      background-color: #3b82f6;
+      color: #ffffff;
+      border: 2px solid #ffffff;
+      box-shadow: 0 2px 6px rgba(59, 130, 246, 0.4);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 14px;
+      font-weight: 700;
+      line-height: 1;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.15s ease, transform 0.15s ease, background-color 0.15s ease;
+      cursor: crosshair;
+      z-index: 10;
+    }
+
+    .mm-node:hover .mm-handle,
+    .mm-node.selected .mm-handle {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .mm-handle:hover {
+      background-color: #2563eb;
+      transform: scale(1.2);
+    }
+
+    .mm-handle[data-dir="right"]  { right: -12px; top: 50%; margin-top: -11px; }
+    .mm-handle[data-dir="left"]   { left: -12px; top: 50%; margin-top: -11px; }
+    .mm-handle[data-dir="top"]    { top: -12px; left: 50%; margin-left: -11px; }
+    .mm-handle[data-dir="bottom"] { bottom: -12px; left: 50%; margin-left: -11px; }
+
+    /* Стикер (лист-наклейка) */
+    .mm-sticky {
+      position: absolute;
+      width: 210px;
+      min-height: 155px;
+      border-radius: 4px 4px 18px 4px;
+      box-shadow: 0 8px 18px -4px rgba(15, 23, 42, 0.12), 0 3px 6px -2px rgba(15, 23, 42, 0.06);
+      display: flex;
+      flex-direction: column;
+      cursor: grab;
+      transition: box-shadow 0.15s ease, transform 0.1s ease;
+      border: 1px solid rgba(15, 23, 42, 0.07);
+    }
+
+    /* Эффект загнутого уголка бумаги */
+    .mm-sticky::after {
+      content: '';
+      position: absolute;
+      bottom: 0;
+      right: 0;
+      width: 20px;
+      height: 20px;
+      background: linear-gradient(135deg, rgba(0, 0, 0, 0.06) 50%, rgba(255, 255, 255, 0.45) 50%);
+      border-top-left-radius: 6px;
+      pointer-events: none;
+    }
+
+    .mm-sticky:hover {
+      box-shadow: 0 12px 24px -6px rgba(15, 23, 42, 0.16), 0 4px 8px -2px rgba(15, 23, 42, 0.08);
+    }
+
+    .mm-sticky.selected {
+      box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.35), 0 12px 24px -6px rgba(15, 23, 42, 0.16);
+    }
+
+    .mm-sticky.dragging {
+      cursor: grabbing;
+      z-index: 50;
+    }
+
+    .mm-sticky-header {
+      height: 28px;
+      padding: 0 8px 0 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid rgba(15, 23, 42, 0.06);
+      background: rgba(255, 255, 255, 0.25);
+      border-radius: 4px 4px 0 0;
+    }
+
+    .mm-sticky-text {
+      flex: 1;
+      padding: 10px 12px 14px 12px;
+      font-size: 14px;
+      line-height: 1.45;
+      color: #1e293b;
+      outline: none;
+      word-break: break-word;
+      white-space: pre-wrap;
+      cursor: inherit;
+    }
+
+    .mm-sticky-text[contenteditable="true"] {
+      user-select: text;
+      cursor: text;
+    }
+
+    /* Кнопка-ручка привязки на стикере */
+    .sticky-link-handle {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 6px;
+      border-radius: 9999px;
+      font-size: 11px;
+      font-weight: 600;
+      color: #475569;
+      background: rgba(255, 255, 255, 0.65);
+      border: 1px solid rgba(15, 23, 42, 0.08);
+      cursor: crosshair;
+      transition: all 0.15s ease;
+    }
+
+    .sticky-link-handle:hover {
+      background: #ffffff;
+      color: #2563eb;
+      border-color: #93c5fd;
+    }
+
+    .sticky-link-handle.linked {
+      color: #059669;
+      border-color: #a7f3d0;
+      background: #ecfdf5;
+    }
+
+    /* Плавающая мини-панель над выбранным элементом */
+    .floating-mini-bar {
+      position: absolute;
+      bottom: calc(100% + 12px);
+      left: 50%;
+      transform: translateX(-50%);
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 9999px;
+      padding: 5px 8px;
+      box-shadow: 0 10px 25px -5px rgba(15, 23, 42, 0.15), 0 4px 6px -2px rgba(15, 23, 42, 0.05);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      z-index: 60;
+      white-space: nowrap;
+      pointer-events: auto;
+    }
+
+    .color-dot {
+      width: 18px;
+      height: 18px;
+      border-radius: 9999px;
+      border: 2px solid rgba(15, 23, 42, 0.15);
+      cursor: pointer;
+      transition: transform 0.12s ease;
+    }
+
+    .color-dot:hover {
+      transform: scale(1.2);
+    }
+
+    .color-dot.active {
+      border-color: #0f172a;
+      transform: scale(1.15);
+    }
+
+    /* Стили SVG линий */
+    .edge-hit {
+      fill: none;
+      stroke: transparent;
+      stroke-width: 16px;
+      pointer-events: stroke;
+      cursor: pointer;
+    }
+
+    .edge-path {
+      fill: none;
+      stroke: #94a3b8;
+      stroke-width: 2.5px;
+      stroke-linecap: round;
+      pointer-events: none;
+      transition: stroke 0.15s ease, stroke-width 0.15s ease;
+    }
+
+    .edge-group:hover .edge-path {
+      stroke: #3b82f6;
+      stroke-width: 3.5px;
+    }
+
+    .edge-group.selected .edge-path {
+      stroke: #2563eb;
+      stroke-width: 3.5px;
+    }
+
+    /* Пунктирная линия привязки стикера */
+    .tether-path {
+      fill: none;
+      stroke: #f59e0b;
+      stroke-width: 2.2px;
+      stroke-dasharray: 6 5;
+      stroke-linecap: round;
+      pointer-events: none;
+      transition: stroke 0.15s ease, stroke-width 0.15s ease;
+    }
+
+    .edge-group:hover .tether-path,
+    .edge-group.selected .tether-path {
+      stroke: #d97706;
+      stroke-width: 3px;
+    }
+
+    /* Кнопка удаления выбранной связи */
+    #edge-delete-btn {
+      position: absolute;
+      width: 24px;
+      height: 24px;
+      border-radius: 9999px;
+      background: #ef4444;
+      color: #ffffff;
+      border: 2px solid #ffffff;
+      box-shadow: 0 4px 10px rgba(239, 68, 68, 0.4);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+      z-index: 70;
+      transform: translate(-50%, -50%);
+    }
+
+    #edge-delete-btn:hover {
+      background: #dc2626;
+      transform: translate(-50%, -50%) scale(1.12);
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Бесконечная доска -->
+  <div id="viewport">
+    <div id="world">
+      <svg id="edges-svg"></svg>
+      <div id="nodes-layer"></div>
+      <button id="edge-delete-btn" title="Удалить связь">×</button>
+    </div>
+  </div>
+
+  <!-- Верхняя плавающая панель инструментов -->
+  <header class="fixed top-4 left-1/2 -translate-x-1/2 z-40 max-w-[96vw]">
+    <div class="flex items-center gap-1.5 sm:gap-2 bg-white/95 backdrop-blur-md border border-slate-200/90 shadow-lg shadow-slate-900/5 rounded-2xl px-2.5 py-2 overflow-x-auto">
+      <button id="btn-add-node" class="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-95 text-white text-sm font-medium transition shadow-sm shrink-0">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15"/></svg>
+        <span>Узел</span>
+      </button>
+
+      <button id="btn-add-sticky" class="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-100 hover:bg-amber-200 active:scale-95 text-amber-900 border border-amber-300/70 text-sm font-medium transition shrink-0">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m0 12.75h7.5m-7.5 3H12M10.5 2.25H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z"/></svg>
+        <span>Стикер</span>
+      </button>
+
+      <div class="w-px h-6 bg-slate-200 mx-0.5 shrink-0"></div>
+
+      <button id="btn-undo" title="Отменить (Ctrl+Z)" class="p-2 rounded-xl text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-35 disabled:pointer-events-none transition shrink-0">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 15L3 9m0 0l6-6M3 9h12a6 6 0 010 12h-3"/></svg>
+      </button>
+      <button id="btn-redo" title="Повторить (Ctrl+Y)" class="p-2 rounded-xl text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-35 disabled:pointer-events-none transition shrink-0">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15 15l6-6m0 0l-6-6m6 6H9a6 6 0 000 12h3"/></svg>
+      </button>
+
+      <div class="w-px h-6 bg-slate-200 mx-0.5 shrink-0"></div>
+
+      <button id="btn-export" title="Экспорт в JSON" class="px-2.5 py-1.5 rounded-xl text-slate-600 hover:bg-slate-100 hover:text-slate-900 text-xs sm:text-sm font-medium transition shrink-0">
+        Экспорт
+      </button>
+      <button id="btn-import" title="Импорт из JSON" class="px-2.5 py-1.5 rounded-xl text-slate-600 hover:bg-slate-100 hover:text-slate-900 text-xs sm:text-sm font-medium transition shrink-0">
+        Импорт
+      </button>
+      <input type="file" id="import-file-input" accept=".json,application/json" class="hidden" />
+
+      <button id="btn-clear" title="Очистить доску" class="px-2.5 py-1.5 rounded-xl text-rose-600 hover:bg-rose-50 text-xs sm:text-sm font-medium transition shrink-0">
+        Очистить
+      </button>
+
+      <div class="w-px h-6 bg-slate-200 mx-0.5 shrink-0"></div>
+
+      <button id="btn-help" title="Подсказки и горячие клавиши" class="w-8 h-8 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-sm flex items-center justify-center transition shrink-0">
+        ?
+      </button>
+    </div>
+  </header>
+
+  <!-- Баннер режима привязки стикера -->
+  <div id="link-mode-banner" class="hidden fixed top-20 left-1/2 -translate-x-1/2 z-50 bg-slate-900 text-white px-4 py-2.5 rounded-2xl shadow-xl flex items-center gap-3 text-sm">
+    <span class="w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse"></span>
+    <span>Кликните на любую рамку, чтобы привязать стикер</span>
+    <button id="btn-cancel-link" class="ml-1 px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-xs font-medium transition">Отмена</button>
+  </div>
+
+  <!-- Поповер с подсказками -->
+  <div id="help-popover" class="hidden fixed top-20 right-4 z-50 w-80 max-w-[92vw] bg-white border border-slate-200 rounded-2xl shadow-2xl p-4 text-sm text-slate-700">
+    <div class="flex items-center justify-between mb-3">
+      <h3 class="font-semibold text-slate-900">Управление и горячие клавиши</h3>
+      <button id="btn-close-help" class="text-slate-400 hover:text-slate-700 text-lg leading-none">&times;</button>
+    </div>
+    <ul class="space-y-2 text-xs leading-relaxed">
+      <li class="flex gap-2"><span class="font-semibold text-blue-600 shrink-0">Тянуть от +:</span> вытяните новую ветку и отпустите в любом месте (или на другой рамке).</li>
+      <li class="flex gap-2"><span class="font-semibold text-blue-600 shrink-0">Клик по +:</span> мгновенно создаст дочерний узел в этом направлении.</li>
+      <li class="flex gap-2"><span class="font-semibold text-blue-600 shrink-0">Двойной клик:</span> редактирование текста внутри рамки или стикера.</li>
+      <li class="flex gap-2"><span class="font-semibold text-amber-600 shrink-0">Стикеры:</span> нажмите «Привязать» или потяните за иконку скрепки на любую рамку.</li>
+      <li class="flex gap-2"><span class="font-semibold text-slate-900 shrink-0">Tab:</span> создать дочерний узел от выбранного.</li>
+      <li class="flex gap-2"><span class="font-semibold text-slate-900 shrink-0">Delete / Backspace:</span> удалить выбранный узел, стикер или связь.</li>
+      <li class="flex gap-2"><span class="font-semibold text-slate-900 shrink-0">Колесо / Перетаскивание:</span> масштаб и перемещение по доске.</li>
+    </ul>
+  </div>
+
+  <!-- Нижняя правая панель масштаба -->
+  <div class="fixed bottom-4 right-4 z-40 flex items-center gap-1 bg-white/95 backdrop-blur-md border border-slate-200/90 shadow-lg shadow-slate-900/5 rounded-2xl p-1.5">
+    <button id="btn-zoom-out" title="Уменьшить" class="w-8 h-8 rounded-xl hover:bg-slate-100 text-slate-700 font-semibold flex items-center justify-center transition">−</button>
+    <span id="zoom-label" class="w-12 text-center text-xs font-semibold text-slate-600 select-none">100%</span>
+    <button id="btn-zoom-in" title="Увеличить" class="w-8 h-8 rounded-xl hover:bg-slate-100 text-slate-700 font-semibold flex items-center justify-center transition">+</button>
+    <div class="w-px h-5 bg-slate-200 mx-0.5"></div>
+    <button id="btn-fit" title="Центрировать всё" class="px-2.5 h-8 rounded-xl hover:bg-slate-100 text-slate-700 text-xs font-medium transition">Центрировать</button>
+  </div>
+
+  <!-- Модальное окно подтверждения очистки -->
+  <div id="clear-modal" class="hidden fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-sm w-full p-5">
+      <h3 class="text-base font-semibold text-slate-900 mb-1.5">Очистить всю доску?</h3>
+      <p class="text-sm text-slate-600 mb-5">Все узлы, связи и стикеры будут удалены. Это действие можно отменить кнопкой «Отменить».</p>
+      <div class="flex justify-end gap-2">
+        <button id="btn-modal-cancel" class="px-3.5 py-2 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-100 transition">Отмена</button>
+        <button id="btn-modal-confirm" class="px-3.5 py-2 rounded-xl text-sm font-medium bg-rose-600 hover:bg-rose-700 text-white transition">Очистить</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Уведомление (Toast) -->
+  <div id="toast" class="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl bg-slate-900 text-white text-xs sm:text-sm font-medium shadow-lg opacity-0 pointer-events-none transition-opacity duration-200"></div>
+
+  <script>
+    (() => {
+      'use strict';
+
+      // ==========================================
+      // ЦВЕТОВЫЕ ПАЛИТРЫ ДЛЯ УЗЛОВ И СТИКЕРОВ
+      // ==========================================
+      const NODE_COLORS = {
+        white:   { name: 'Белый',       bg: '#ffffff', border: '#cbd5e1', text: '#0f172a', dot: '#ffffff' },
+        blue:    { name: 'Синий',       bg: '#eff6ff', border: '#60a5fa', text: '#1e3a8a', dot: '#60a5fa' },
+        emerald: { name: 'Изумрудный',  bg: '#ecfdf5', border: '#34d399', text: '#064e3b', dot: '#34d399' },
+        violet:  { name: 'Фиолетовый',  bg: '#f5f3ff', border: '#a78bfa', text: '#4c1d95', dot: '#a78bfa' },
+        coral:   { name: 'Коралловый',  bg: '#fff1f2', border: '#fb7185', text: '#881337', dot: '#fb7185' },
+        amber:   { name: 'Янтарный',    bg: '#fffbeb', border: '#fbbf24', text: '#78350f', dot: '#fbbf24' }
+      };
+
+      const STICKY_COLORS = {
+        yellow:   { name: 'Жёлтый',     bg: '#fef08a', dot: '#fde047' },
+        pink:     { name: 'Розовый',    bg: '#fbcfe8', dot: '#f9a8d4' },
+        mint:     { name: 'Мятный',     bg: '#bbf7d0', dot: '#86efac' },
+        sky:      { name: 'Голубой',    bg: '#bae6fd', dot: '#7dd3fc' },
+        lavender: { name: 'Лавандовый', bg: '#e9d5ff', dot: '#d8b4fe' }
+      };
+
+      const STORAGE_KEY = 'mindmap_board_v1';
+
+      // ==========================================
+      // СОСТОЯНИЕ ПРИЛОЖЕНИЯ
+      // ==========================================
+      let state = {
+        nodes: [],
+        stickies: [],
+        edges: []
+      };
+
+      let camera = { x: 0, y: 0, zoom: 1 };
+      let selection = { type: null, id: null }; // 'node' | 'sticky' | 'edge' | 'tether'
+      let editingId = null;
+      let linkingStickyId = null; // Режим клика для привязки стикера
+      let spacePressed = false;
+
+      // Стек истории (Undo / Redo)
+      let undoStack = [];
+      let redoStack = [];
+      const MAX_HISTORY = 60;
+
+      // Активное взаимодействие (перетаскивание, панорамирование, вытягивание ветки)
+      let interaction = null;
+
+      // DOM элементы
+      const viewportEl = document.getElementById('viewport');
+      const worldEl = document.getElementById('world');
+      const edgesSvg = document.getElementById('edges-svg');
+      const nodesLayer = document.getElementById('nodes-layer');
+      const edgeDeleteBtn = document.getElementById('edge-delete-btn');
+      const zoomLabel = document.getElementById('zoom-label');
+      const linkModeBanner = document.getElementById('link-mode-banner');
+      const helpPopover = document.getElementById('help-popover');
+      const clearModal = document.getElementById('clear-modal');
+      const toastEl = document.getElementById('toast');
+      const btnUndo = document.getElementById('btn-undo');
+      const btnRedo = document.getElementById('btn-redo');
+
+      // ==========================================
+      // ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ
+      // ==========================================
+      const uid = (prefix) => `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+
+      let toastTimer = null;
+      function showToast(msg) {
+        toastEl.textContent = msg;
+        toastEl.style.opacity = '1';
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => {
+          toastEl.style.opacity = '0';
+        }, 2400);
+      }
+
+      // Преобразование экранных координат в координаты мира
+      function screenToWorld(clientX, clientY) {
+        return {
+          x: (clientX - camera.x) / camera.zoom,
+          y: (clientY - camera.y) / camera.zoom
+        };
+      }
+
+      // Сохранение в localStorage
+      function saveToStorage() {
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify({ state, camera }));
+        } catch (e) {
+          console.warn('Не удалось сохранить в localStorage:', e);
+        }
+      }
+
+      // Снимок состояния для Undo/Redo
+      function pushHistory() {
+        undoStack.push(JSON.stringify(state));
+        if (undoStack.length > MAX_HISTORY) undoStack.shift();
+        redoStack = [];
+        updateHistoryButtons();
+        saveToStorage();
+      }
+
+      function updateHistoryButtons() {
+        btnUndo.disabled = undoStack.length === 0;
+        btnRedo.disabled = redoStack.length === 0;
+      }
+
+      function undo() {
+        if (undoStack.length === 0) return;
+        redoStack.push(JSON.stringify(state));
+        state = JSON.parse(undoStack.pop());
+        selection = { type: null, id: null };
+        editingId = null;
+        exitLinkMode();
+        updateHistoryButtons();
+        saveToStorage();
+        renderAll();
+      }
+
+      function redo() {
+        if (redoStack.length === 0) return;
+        undoStack.push(JSON.stringify(state));
+        state = JSON.parse(redoStack.pop());
+        selection = { type: null, id: null };
+        editingId = null;
+        exitLinkMode();
+        updateHistoryButtons();
+        saveToStorage();
+        renderAll();
+      }
+
+      // ==========================================
+      // СТАРТОВЫЙ ШАБЛОН И ЗАГРУЗКА
+      // ==========================================
+      function loadInitialData() {
+        try {
+          const raw = localStorage.getItem(STORAGE_KEY);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed && parsed.state && Array.isArray(parsed.state.nodes)) {
+              state = parsed.state;
+              if (parsed.camera) camera = parsed.camera;
+              return;
+            }
+          }
+        } catch (e) {
+          console.warn('Ошибка чтения сохранения, загружаем шаблон:', e);
+        }
+
+        // Стартовый шаблон для первого визита
+        const rootId = uid('node');
+        const child1Id = uid('node');
+        const child2Id = uid('node');
+        const stickyId = uid('sticky');
+
+        state = {
+          nodes: [
+            { id: rootId, x: -90, y: -30, text: 'Главная идея', color: 'blue' },
+            { id: child1Id, x: 190, y: -100, text: 'Задача 1', color: 'emerald' },
+            { id: child2Id, x: 190, y: 45, text: 'Идея 2', color: 'violet' }
+          ],
+          edges: [
+            { id: uid('edge'), fromId: rootId, toId: child1Id },
+            { id: uid('edge'), fromId: rootId, toId: child2Id }
+          ],
+          stickies: [
+            {
+              id: stickyId,
+              x: -360,
+              y: -75,
+              text: 'Заметка: можно привязать к любой рамке!',
+              color: 'yellow',
+              linkedNodeId: rootId
+            }
+          ]
+        };
+
+        // Центрируем камеру по экрану
+        camera = {
+          x: window.innerWidth / 2,
+          y: window.innerHeight / 2,
+          zoom: 1
+        };
+        saveToStorage();
+      }
+
+      // ==========================================
+      // КАМЕРА И СЕТКА
+      // ==========================================
+      function applyCamera() {
+        worldEl.style.transform = `translate(${camera.x}px, ${camera.y}px) scale(${camera.zoom})`;
+        const gridSize = 24 * camera.zoom;
+        viewportEl.style.backgroundSize = `${gridSize}px ${gridSize}px`;
+        viewportEl.style.backgroundPosition = `${camera.x}px ${camera.y}px`;
+        zoomLabel.textContent = `${Math.round(camera.zoom * 100)}%`;
+      }
+
+      function zoomAt(factor, clientX, clientY) {
+        const newZoom = Math.min(2.5, Math.max(0.25, camera.zoom * factor));
+        const ratio = newZoom / camera.zoom;
+        camera.x = clientX - (clientX - camera.x) * ratio;
+        camera.y = clientY - (clientY - camera.y) * ratio;
+        camera.zoom = newZoom;
+        applyCamera();
+        saveToStorage();
+      }
+
+      function fitToView() {
+        const items = [...state.nodes, ...state.stickies];
+        if (items.length === 0) {
+          camera = { x: window.innerWidth / 2, y: window.innerHeight / 2, zoom: 1 };
+          applyCamera();
+          saveToStorage();
+          return;
+        }
+
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        items.forEach(item => {
+          const el = document.getElementById(item.id);
+          const w = el ? el.offsetWidth : 180;
+          const h = el ? el.offsetHeight : 80;
+          minX = Math.min(minX, item.x);
+          minY = Math.min(minY, item.y);
+          maxX = Math.max(maxX, item.x + w);
+          maxY = Math.max(maxY, item.y + h);
+        });
+
+        const pad = 100;
+        const contentW = Math.max(200, maxX - minX + pad * 2);
+        const contentH = Math.max(200, maxY - minY + pad * 2);
+        const zoom = Math.min(1.2, Math.max(0.3, Math.min(window.innerWidth / contentW, window.innerHeight / contentH)));
+        const centerX = (minX + maxX) / 2;
+        const centerY = (minY + maxY) / 2;
+
+        camera = {
+          zoom,
+          x: window.innerWidth / 2 - centerX * zoom,
+          y: window.innerHeight / 2 - centerY * zoom
+        };
+        applyCamera();
+        saveToStorage();
+      }
+
+      // ==========================================
+      // ГЕОМЕТРИЯ И ОТРИСОВКА СВЯЗЕЙ (SVG)
+      // ==========================================
+      function getElementBox(id) {
+        const el = document.getElementById(id);
+        const item = state.nodes.find(n => n.id === id) || state.stickies.find(s => s.id === id);
+        if (!item) return null;
+        const w = el ? el.offsetWidth : 160;
+        const h = el ? el.offsetHeight : 54;
+        return {
+          x: item.x,
+          y: item.y,
+          w,
+          h,
+          cx: item.x + w / 2,
+          cy: item.y + h / 2
+        };
+      }
+
+      // Вычисление плавной кривой Безье между двумя прямоугольниками
+      function computeBezier(boxA, boxB) {
+        const dx = boxB.cx - boxA.cx;
+        const dy = boxB.cy - boxA.cy;
+        let x1, y1, x2, y2, cx1, cy1, cx2, cy2;
+
+        if (Math.abs(dx) >= Math.abs(dy)) {
+          // Горизонтальная связь
+          if (dx >= 0) {
+            x1 = boxA.x + boxA.w; y1 = boxA.cy;
+            x2 = boxB.x;          y2 = boxB.cy;
+          } else {
+            x1 = boxA.x;          y1 = boxA.cy;
+            x2 = boxB.x + boxB.w; y2 = boxB.cy;
+          }
+          const offset = Math.max(48, Math.abs(x2 - x1) * 0.45);
+          cx1 = x1 + (dx >= 0 ? offset : -offset);
+          cy1 = y1;
+          cx2 = x2 + (dx >= 0 ? -offset : offset);
+          cy2 = y2;
+        } else {
+          // Вертикальная связь
+          if (dy >= 0) {
+            x1 = boxA.cx; y1 = boxA.y + boxA.h;
+            x2 = boxB.cx; y2 = boxB.y;
+          } else {
+            x1 = boxA.cx; y1 = boxA.y;
+            x2 = boxB.cx; y2 = boxB.y + boxB.h;
+          }
+          const offset = Math.max(48, Math.abs(y2 - y1) * 0.45);
+          cx1 = x1;
+          cy1 = y1 + (dy >= 0 ? offset : -offset);
+          cx2 = x2;
+          cy2 = y2 + (dy >= 0 ? -offset : offset);
+        }
+
+        const d = `M ${x1} ${y1} C ${cx1} ${cy1}, ${cx2} ${cy2}, ${x2} ${y2}`;
+        // Середина кубической кривой Безье при t = 0.5
+        const midX = 0.125 * x1 + 0.375 * cx1 + 0.375 * cx2 + 0.125 * x2;
+        const midY = 0.125 * y1 + 0.375 * cy1 + 0.375 * cy2 + 0.125 * y2;
+        return { d, x1, y1, x2, y2, midX, midY };
+      }
+
+      function renderEdges() {
+        edgesSvg.innerHTML = '';
+        let deleteBtnPos = null;
+
+        // 1. Основные связи между узлами майндкарты
+        state.edges.forEach(edge => {
+          const boxA = getElementBox(edge.fromId);
+          const boxB = getElementBox(edge.toId);
+          if (!boxA || !boxB) return;
+
+          const { d, midX, midY } = computeBezier(boxA, boxB);
+          const isSelected = selection.type === 'edge' && selection.id === edge.id;
+
+          const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+          g.setAttribute('class', `edge-group${isSelected ? ' selected' : ''}`);
+
+          const hit = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+          hit.setAttribute('d', d);
+          hit.setAttribute('class', 'edge-hit');
+          hit.addEventListener('pointerdown', (e) => {
+            e.stopPropagation();
+            selectItem('edge', edge.id);
+          });
+
+          const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+          path.setAttribute('d', d);
+          path.setAttribute('class', 'edge-path');
+
+          g.appendChild(hit);
+          g.appendChild(path);
+          edgesSvg.appendChild(g);
+
+          if (isSelected) deleteBtnPos = { x: midX, y: midY };
+        });
+
+        // 2. Пунктирные связи от стикеров к узлам
+        state.stickies.forEach(sticky => {
+          if (!sticky.linkedNodeId) return;
+          const boxA = getElementBox(sticky.id);
+          const boxB = getElementBox(sticky.linkedNodeId);
+          if (!boxA || !boxB) return;
+
+          const { d, x1, y1, x2, y2, midX, midY } = computeBezier(boxA, boxB);
+          const isSelected = selection.type === 'tether' && selection.id === sticky.id;
+
+          const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+          g.setAttribute('class', `edge-group${isSelected ? ' selected' : ''}`);
+
+          const hit = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+          hit.setAttribute('d', d);
+          hit.setAttribute('class', 'edge-hit');
+          hit.addEventListener('pointerdown', (e) => {
+            e.stopPropagation();
+            selectItem('tether', sticky.id);
+          });
+
+          const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+          path.setAttribute('d', d);
+          path.setAttribute('class', 'tether-path');
+
+          // Точки крепления на обоих концах
+          const dot1 = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+          dot1.setAttribute('cx', x1); dot1.setAttribute('cy', y1); dot1.setAttribute('r', '4');
+          dot1.setAttribute('fill', '#f59e0b');
+
+          const dot2 = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+          dot2.setAttribute('cx', x2); dot2.setAttribute('cy', y2); dot2.setAttribute('r', '4');
+          dot2.setAttribute('fill', '#f59e0b');
+
+          g.appendChild(hit);
+          g.appendChild(path);
+          g.appendChild(dot1);
+          g.appendChild(dot2);
+          edgesSvg.appendChild(g);
+
+          if (isSelected) deleteBtnPos = { x: midX, y: midY };
+        });
+
+        // 3. Временная линия при вытягивании ветки или привязке стикера
+        if (interaction && (interaction.type === 'drag-branch' || interaction.type === 'drag-sticky-link') && interaction.hasMoved) {
+          const { startX, startY, curX, curY } = interaction;
+          const dx = curX - startX;
+          const dy = curY - startY;
+          let cx1, cy1, cx2, cy2;
+          if (Math.abs(dx) >= Math.abs(dy)) {
+            const off = Math.max(40, Math.abs(dx) * 0.45);
+            cx1 = startX + (dx >= 0 ? off : -off); cy1 = startY;
+            cx2 = curX + (dx >= 0 ? -off : off);   cy2 = curY;
+          } else {
+            const off = Math.max(40, Math.abs(dy) * 0.45);
+            cx1 = startX; cy1 = startY + (dy >= 0 ? off : -off);
+            cx2 = curX;   cy2 = curY + (dy >= 0 ? -off : off);
+          }
+
+          const tempPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+          tempPath.setAttribute('d', `M ${startX} ${startY} C ${cx1} ${cy1}, ${cx2} ${cy2}, ${curX} ${curY}`);
+          tempPath.setAttribute('fill', 'none');
+          tempPath.setAttribute('stroke', interaction.type === 'drag-sticky-link' ? '#f59e0b' : '#3b82f6');
+          tempPath.setAttribute('stroke-width', '2.5');
+          tempPath.setAttribute('stroke-dasharray', '6 4');
+          edgesSvg.appendChild(tempPath);
+        }
+
+        // Кнопка удаления выбранной связи
+        if (deleteBtnPos) {
+          edgeDeleteBtn.style.display = 'flex';
+          edgeDeleteBtn.style.left = `${deleteBtnPos.x}px`;
+          edgeDeleteBtn.style.top = `${deleteBtnPos.y}px`;
+        } else {
+          edgeDeleteBtn.style.display = 'none';
+        }
+      }
+
+      // ==========================================
+      // ОТРИСОВКА УЗЛОВ И СТИКЕРОВ (HTML)
+      // ==========================================
+      function renderAll() {
+        nodesLayer.innerHTML = '';
+
+        // Отрисовка узлов майндкарты
+        state.nodes.forEach(node => {
+          const theme = NODE_COLORS[node.color] || NODE_COLORS.white;
+          const isSelected = selection.type === 'node' && selection.id === node.id;
+          const isEditing = editingId === node.id;
+
+          const el = document.createElement('div');
+          el.id = node.id;
+          el.className = `mm-node${isSelected ? ' selected' : ''}`;
+          el.style.left = `${node.x}px`;
+          el.style.top = `${node.y}px`;
+          el.style.backgroundColor = theme.bg;
+          el.style.borderColor = theme.border;
+          el.style.color = theme.text;
+
+          // Текст узла
+          const textEl = document.createElement('div');
+          textEl.className = 'mm-node-text';
+          textEl.textContent = node.text;
+          if (isEditing) {
+            textEl.contentEditable = 'true';
+          }
+          el.appendChild(textEl);
+
+          // 4 точки-плюсики для вытягивания веток
+          ['right', 'bottom', 'left', 'top'].forEach(dir => {
+            const handle = document.createElement('div');
+            handle.className = 'mm-handle';
+            handle.dataset.dir = dir;
+            handle.textContent = '+';
+            handle.title = 'Клик — создать узел, потянуть — вытянуть ветку';
+            handle.addEventListener('pointerdown', (e) => {
+              e.stopPropagation();
+              startBranchDrag(e, node, dir);
+            });
+            el.appendChild(handle);
+          });
+
+          // Плавающая мини-панель для выбранного узла
+          if (isSelected && !isEditing) {
+            const bar = document.createElement('div');
+            bar.className = 'floating-mini-bar';
+            bar.addEventListener('pointerdown', e => e.stopPropagation());
+
+            Object.entries(NODE_COLORS).forEach(([key, c]) => {
+              const dot = document.createElement('button');
+              dot.className = `color-dot${node.color === key ? ' active' : ''}`;
+              dot.style.backgroundColor = c.dot;
+              dot.title = c.name;
+              dot.addEventListener('click', () => {
+                pushHistory();
+                node.color = key;
+                renderAll();
+              });
+              bar.appendChild(dot);
+            });
+
+            const sep = document.createElement('div');
+            sep.className = 'w-px h-4 bg-slate-200 mx-0.5';
+            bar.appendChild(sep);
+
+            const delBtn = document.createElement('button');
+            delBtn.className = 'text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded-full p-1 transition';
+            delBtn.title = 'Удалить узел (Delete)';
+            delBtn.innerHTML = `<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0"/></svg>`;
+            delBtn.addEventListener('click', () => deleteSelected());
+            bar.appendChild(delBtn);
+
+            el.appendChild(bar);
+          }
+
+          // События узла
+          el.addEventListener('pointerdown', (e) => {
+            if (editingId === node.id) {
+              e.stopPropagation();
+              return;
+            }
+            e.stopPropagation();
+
+            // Если активен режим привязки стикера — привязываем к этому узлу!
+            if (linkingStickyId) {
+              attachStickyToNode(linkingStickyId, node.id);
+              return;
+            }
+
+            selectItem('node', node.id, false);
+            startItemDrag(e, 'node', node);
+          });
+
+          el.addEventListener('dblclick', (e) => {
+            e.stopPropagation();
+            if (linkingStickyId) return;
+            startEditing(node.id);
+          });
+
+          // События редактирования текста
+          if (isEditing) {
+            textEl.addEventListener('input', () => {
+              node.text = textEl.textContent;
+              renderEdges();
+            });
+            textEl.addEventListener('blur', () => {
+              finishEditing();
+            });
+            textEl.addEventListener('keydown', (e) => {
+              if (e.key === 'Escape' || (e.key === 'Enter' && (e.ctrlKey || e.metaKey))) {
+                e.preventDefault();
+                textEl.blur();
+              }
+            });
+          }
+
+          nodesLayer.appendChild(el);
+        });
+
+        // Отрисовка стикеров
+        state.stickies.forEach(sticky => {
+          const theme = STICKY_COLORS[sticky.color] || STICKY_COLORS.yellow;
+          const isSelected = selection.type === 'sticky' && selection.id === sticky.id;
+          const isEditing = editingId === sticky.id;
+          const isLinked = Boolean(sticky.linkedNodeId);
+
+          const el = document.createElement('div');
+          el.id = sticky.id;
+          el.className = `mm-sticky${isSelected ? ' selected' : ''}`;
+          el.style.left = `${sticky.x}px`;
+          el.style.top = `${sticky.y}px`;
+          el.style.backgroundColor = theme.bg;
+
+          // Верхняя полоса стикера с ручкой привязки
+          const header = document.createElement('div');
+          header.className = 'mm-sticky-header';
+
+          const label = document.createElement('span');
+          label.className = 'text-[10px] font-semibold uppercase tracking-wider text-slate-600/80';
+          label.textContent = 'Стикер';
+
+          const linkHandle = document.createElement('button');
+          linkHandle.className = `sticky-link-handle${isLinked ? ' linked' : ''}`;
+          linkHandle.title = 'Потяните на рамку или кликните, чтобы привязать';
+          linkHandle.innerHTML = `
+            <svg class="w-3 h-3" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13.19 8.688a4.5 4.5 0 011.242 7.244l-4.5 4.5a4.5 4.5 0 01-6.364-6.364l1.757-1.757m13.35-.622l1.757-1.757a4.5 4.5 0 00-6.364-6.364l-4.5 4.5a4.5 4.5 0 001.242 7.244"/></svg>
+            <span>${isLinked ? 'Привязан' : 'Привязать'}</span>
+          `;
+          linkHandle.addEventListener('pointerdown', (e) => {
+            e.stopPropagation();
+            startStickyLinkDrag(e, sticky);
+          });
+
+          header.appendChild(label);
+          header.appendChild(linkHandle);
+          el.appendChild(header);
+
+          // Текст стикера
+          const textEl = document.createElement('div');
+          textEl.className = 'mm-sticky-text';
+          textEl.textContent = sticky.text;
+          if (isEditing) {
+            textEl.contentEditable = 'true';
+          }
+          el.appendChild(textEl);
+
+          // Плавающая мини-панель для выбранного стикера
+          if (isSelected && !isEditing) {
+            const bar = document.createElement('div');
+            bar.className = 'floating-mini-bar';
+            bar.addEventListener('pointerdown', e => e.stopPropagation());
+
+            Object.entries(STICKY_COLORS).forEach(([key, c]) => {
+              const dot = document.createElement('button');
+              dot.className = `color-dot${sticky.color === key ? ' active' : ''}`;
+              dot.style.backgroundColor = c.dot;
+              dot.title = c.name;
+              dot.addEventListener('click', () => {
+                pushHistory();
+                sticky.color = key;
+                renderAll();
+              });
+              bar.appendChild(dot);
+            });
+
+            const sep = document.createElement('div');
+            sep.className = 'w-px h-4 bg-slate-200 mx-0.5';
+            bar.appendChild(sep);
+
+            const linkBtn = document.createElement('button');
+            linkBtn.className = 'px-2 py-0.5 rounded-full text-xs font-medium transition ' +
+              (isLinked ? 'text-amber-700 bg-amber-50 hover:bg-amber-100' : 'text-blue-600 bg-blue-50 hover:bg-blue-100');
+            linkBtn.textContent = isLinked ? 'Отвязать' : 'Привязать';
+            linkBtn.addEventListener('click', () => {
+              if (isLinked) {
+                pushHistory();
+                sticky.linkedNodeId = null;
+                renderAll();
+                showToast('Стикер отвязан');
+              } else {
+                enterLinkMode(sticky.id);
+              }
+            });
+            bar.appendChild(linkBtn);
+
+            const delBtn = document.createElement('button');
+            delBtn.className = 'text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded-full p-1 transition';
+            delBtn.title = 'Удалить стикер (Delete)';
+            delBtn.innerHTML = `<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0"/></svg>`;
+            delBtn.addEventListener('click', () => deleteSelected());
+            bar.appendChild(delBtn);
+
+            el.appendChild(bar);
+          }
+
+          // События стикера
+          el.addEventListener('pointerdown', (e) => {
+            if (editingId === sticky.id) {
+              e.stopPropagation();
+              return;
+            }
+            e.stopPropagation();
+            if (linkingStickyId) exitLinkMode();
+            selectItem('sticky', sticky.id, false);
+            startItemDrag(e, 'sticky', sticky);
+          });
+
+          el.addEventListener('dblclick', (e) => {
+            e.stopPropagation();
+            startEditing(sticky.id);
+          });
+
+          if (isEditing) {
+            textEl.addEventListener('input', () => {
+              sticky.text = textEl.textContent;
+              renderEdges();
+            });
+            textEl.addEventListener('blur', () => {
+              finishEditing();
+            });
+            textEl.addEventListener('keydown', (e) => {
+              if (e.key === 'Escape' || (e.key === 'Enter' && (e.ctrlKey || e.metaKey))) {
+                e.preventDefault();
+                textEl.blur();
+              }
+            });
+          }
+
+          nodesLayer.appendChild(el);
+        });
+
+        // После обновления DOM перерисовываем линии с актуальными размерами
+        renderEdges();
+
+        // Если включено редактирование — фокусируем и выделяем текст
+        if (editingId) {
+          const container = document.getElementById(editingId);
+          if (container) {
+            const editable = container.querySelector('[contenteditable="true"]');
+            if (editable) {
+              editable.focus();
+              const range = document.createRange();
+              range.selectNodeContents(editable);
+              const sel = window.getSelection();
+              sel.removeAllRanges();
+              sel.addRange(range);
+            }
+          }
+        }
+      }
+
+      // ==========================================
+      // ВЫДЕЛЕНИЕ И РЕДАКТИРОВАНИЕ
+      // ==========================================
+      function selectItem(type, id, shouldRender = true) {
+        if (selection.type === type && selection.id === id) return;
+        selection = { type, id };
+        if (shouldRender) renderAll();
+      }
+
+      function startEditing(id) {
+        pushHistory();
+        editingId = id;
+        const isNode = state.nodes.some(n => n.id === id);
+        selection = { type: isNode ? 'node' : 'sticky', id };
+        renderAll();
+      }
+
+      function finishEditing() {
+        if (!editingId) return;
+        editingId = null;
+        saveToStorage();
+        renderAll();
+      }
+
+      // ==========================================
+      // РЕЖИМ ПРИВЯЗКИ СТИКЕРА
+      // ==========================================
+      function enterLinkMode(stickyId) {
+        linkingStickyId = stickyId;
+        viewportEl.classList.add('link-mode');
+        linkModeBanner.classList.remove('hidden');
+      }
+
+      function exitLinkMode() {
+        linkingStickyId = null;
+        viewportEl.classList.remove('link-mode');
+        linkModeBanner.classList.add('hidden');
+      }
+
+      function attachStickyToNode(stickyId, nodeId) {
+        const sticky = state.stickies.find(s => s.id === stickyId);
+        if (!sticky) return;
+        pushHistory();
+        sticky.linkedNodeId = nodeId;
+        exitLinkMode();
+        selection = { type: 'sticky', id: stickyId };
+        renderAll();
+        showToast('Стикер привязан к рамке');
+      }
+
+      // ==========================================
+      // СОЗДАНИЕ И УДАЛЕНИЕ ЭЛЕМЕНТОВ
+      // ==========================================
+      function createNodeAt(x, y, text = 'Новая идея', color = 'white', parentId = null) {
+        pushHistory();
+        const newNode = { id: uid('node'), x, y, text, color };
+        state.nodes.push(newNode);
+        if (parentId) {
+          state.edges.push({ id: uid('edge'), fromId: parentId, toId: newNode.id });
+        }
+        selection = { type: 'node', id: newNode.id };
+        editingId = newNode.id;
+        renderAll();
+        return newNode;
+      }
+
+      function spawnChildNode(parentNode, dir = 'right') {
+        const box = getElementBox(parentNode.id);
+        const gapX = 95;
+        const gapY = 85;
+        let x = parentNode.x;
+        let y = parentNode.y;
+
+        if (dir === 'right')  x = box.x + box.w + gapX;
+        if (dir === 'left')   x = box.x - 160 - gapX;
+        if (dir === 'bottom') y = box.y + box.h + gapY;
+        if (dir === 'top')    y = box.y - 60 - gapY;
+
+        // Небольшое смещение, если в этой точке уже есть узел
+        while (state.nodes.some(n => Math.hypot(n.x - x, n.y - y) < 40)) {
+          y += 70;
+        }
+
+        createNodeAt(x, y, 'Новая ветка', parentNode.color, parentNode.id);
+      }
+
+      function addStickyToCenter() {
+        const center = screenToWorld(window.innerWidth / 2, window.innerHeight / 2);
+        pushHistory();
+        const newSticky = {
+          id: uid('sticky'),
+          x: center.x - 105 + (Math.random() * 40 - 20),
+          y: center.y - 75 + (Math.random() * 40 - 20),
+          text: 'Новая заметка...',
+          color: 'yellow',
+          linkedNodeId: null
+        };
+        state.stickies.push(newSticky);
+        selection = { type: 'sticky', id: newSticky.id };
+        editingId = newSticky.id;
+        renderAll();
+      }
+
+      function deleteSelected() {
+        if (!selection.type || !selection.id) return;
+        pushHistory();
+
+        if (selection.type === 'node') {
+          const id = selection.id;
+          state.nodes = state.nodes.filter(n => n.id !== id);
+          state.edges = state.edges.filter(e => e.fromId !== id && e.toId !== id);
+          state.stickies.forEach(s => {
+            if (s.linkedNodeId === id) s.linkedNodeId = null;
+          });
+        } else if (selection.type === 'sticky') {
+          state.stickies = state.stickies.filter(s => s.id !== selection.id);
+        } else if (selection.type === 'edge') {
+          state.edges = state.edges.filter(e => e.id !== selection.id);
+        } else if (selection.type === 'tether') {
+          const sticky = state.stickies.find(s => s.id === selection.id);
+          if (sticky) sticky.linkedNodeId = null;
+        }
+
+        selection = { type: null, id: null };
+        renderAll();
+      }
+
+      // ==========================================
+      // ОБРАБОТЧИКИ ПЕРЕТАСКИВАНИЯ (POINTER EVENTS)
+      // ==========================================
+      function startItemDrag(e, type, item) {
+        const startWorld = screenToWorld(e.clientX, e.clientY);
+        interaction = {
+          type: 'drag-item',
+          itemType: type,
+          item,
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          origX: item.x,
+          origY: item.y,
+          offsetX: startWorld.x - item.x,
+          offsetY: startWorld.y - item.y,
+          hasMoved: false
+        };
+        renderAll();
+      }
+
+      function startBranchDrag(e, sourceNode, dir) {
+        const box = getElementBox(sourceNode.id);
+        let startX = box.cx, startY = box.cy;
+        if (dir === 'right')  { startX = box.x + box.w; startY = box.cy; }
+        if (dir === 'left')   { startX = box.x;         startY = box.cy; }
+        if (dir === 'top')    { startX = box.cx;        startY = box.y; }
+        if (dir === 'bottom') { startX = box.cx;        startY = box.y + box.h; }
+
+        const cur = screenToWorld(e.clientX, e.clientY);
+        interaction = {
+          type: 'drag-branch',
+          sourceNode,
+          dir,
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          startX,
+          startY,
+          curX: cur.x,
+          curY: cur.y,
+          hasMoved: false,
+          hoverNodeId: null
+        };
+      }
+
+      function startStickyLinkDrag(e, sticky) {
+        const box = getElementBox(sticky.id);
+        const cur = screenToWorld(e.clientX, e.clientY);
+        interaction = {
+          type: 'drag-sticky-link',
+          sticky,
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          startX: box.cx,
+          startY: box.y + 14,
+          curX: cur.x,
+          curY: cur.y,
+          hasMoved: false,
+          hoverNodeId: null
+        };
+      }
+
+      function findNodeAtWorldPoint(wx, wy, excludeId = null) {
+        for (let i = state.nodes.length - 1; i >= 0; i--) {
+          const n = state.nodes[i];
+          if (n.id === excludeId) continue;
+          const box = getElementBox(n.id);
+          if (box && wx >= box.x - 8 && wx <= box.x + box.w + 8 && wy >= box.y - 8 && wy <= box.y + box.h + 8) {
+            return n.id;
+          }
+        }
+        return null;
+      }
+
+      function updateDropTargetHighlight(targetId) {
+        document.querySelectorAll('.mm-node.drop-target').forEach(el => el.classList.remove('drop-target'));
+        if (targetId) {
+          const el = document.getElementById(targetId);
+          if (el) el.classList.add('drop-target');
+        }
+      }
+
+      // Нажатие на пустую доску (панорамирование)
+      viewportEl.addEventListener('pointerdown', (e) => {
+        if (editingId) {
+          finishEditing();
+        }
+        if (linkingStickyId) {
+          exitLinkMode();
+          return;
+        }
+        if (e.button !== 0 && e.button !== 1) return;
+
+        selection = { type: null, id: null };
+        renderAll();
+
+        interaction = {
+          type: 'pan',
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          origCamX: camera.x,
+          origCamY: camera.y
+        };
+        viewportEl.classList.add('panning');
+      });
+
+      window.addEventListener('pointermove', (e) => {
+        if (!interaction) return;
+
+        if (interaction.type === 'pan') {
+          camera.x = interaction.origCamX + (e.clientX - interaction.startClientX);
+          camera.y = interaction.origCamY + (e.clientY - interaction.startClientY);
+          applyCamera();
+          return;
+        }
+
+        const dist = Math.hypot(e.clientX - interaction.startClientX, e.clientY - interaction.startClientY);
+
+        if (interaction.type === 'drag-item') {
+          if (!interaction.hasMoved && dist > 4) {
+            interaction.hasMoved = true;
+            pushHistory();
+            const el = document.getElementById(interaction.item.id);
+            if (el) el.classList.add('dragging');
+          }
+          if (interaction.hasMoved) {
+            const worldPt = screenToWorld(e.clientX, e.clientY);
+            interaction.item.x = worldPt.x - interaction.offsetX;
+            interaction.item.y = worldPt.y - interaction.offsetY;
+            const el = document.getElementById(interaction.item.id);
+            if (el) {
+              el.style.left = `${interaction.item.x}px`;
+              el.style.top = `${interaction.item.y}px`;
+            }
+            renderEdges();
+          }
+          return;
+        }
+
+        if (interaction.type === 'drag-branch' || interaction.type === 'drag-sticky-link') {
+          if (!interaction.hasMoved && dist > 6) {
+            interaction.hasMoved = true;
+          }
+          if (interaction.hasMoved) {
+            const pt = screenToWorld(e.clientX, e.clientY);
+            interaction.curX = pt.x;
+            interaction.curY = pt.y;
+            const exclude = interaction.type === 'drag-branch' ? interaction.sourceNode.id : null;
+            interaction.hoverNodeId = findNodeAtWorldPoint(pt.x, pt.y, exclude);
+            updateDropTargetHighlight(interaction.hoverNodeId);
+            renderEdges();
+          }
+        }
+      });
+
+      window.addEventListener('pointerup', () => {
+        if (!interaction) return;
+        const current = interaction;
+        interaction = null;
+
+        viewportEl.classList.remove('panning');
+        updateDropTargetHighlight(null);
+
+        if (current.type === 'pan') {
+          saveToStorage();
+          return;
+        }
+
+        if (current.type === 'drag-item') {
+          const el = document.getElementById(current.item.id);
+          if (el) el.classList.remove('dragging');
+          if (current.hasMoved) saveToStorage();
+          return;
+        }
+
+        if (current.type === 'drag-branch') {
+          if (!current.hasMoved) {
+            // Просто клик по "+" — создаём дочерний узел в этом направлении
+            spawnChildNode(current.sourceNode, current.dir);
+          } else if (current.hoverNodeId) {
+            // Отпустили на существующем узле — соединяем
+            const exists = state.edges.some(edge =>
+              (edge.fromId === current.sourceNode.id && edge.toId === current.hoverNodeId) ||
+              (edge.fromId === current.hoverNodeId && edge.toId === current.sourceNode.id)
+            );
+            if (!exists) {
+              pushHistory();
+              state.edges.push({ id: uid('edge'), fromId: current.sourceNode.id, toId: current.hoverNodeId });
+            }
+            renderAll();
+          } else {
+            // Отпустили на пустой доске — создаём новый узел прямо здесь!
+            createNodeAt(current.curX - 75, current.curY - 26, 'Новая идея', current.sourceNode.color, current.sourceNode.id);
+          }
+          return;
+        }
+
+        if (current.type === 'drag-sticky-link') {
+          if (!current.hasMoved) {
+            // Клик по кнопке "Привязать" — включаем режим выбора рамки
+            enterLinkMode(current.sticky.id);
+          } else if (current.hoverNodeId) {
+            attachStickyToNode(current.sticky.id, current.hoverNodeId);
+          } else {
+            renderEdges();
+          }
+        }
+      });
+
+      // Масштабирование колесом мыши к курсору
+      viewportEl.addEventListener('wheel', (e) => {
+        e.preventDefault();
+        const factor = e.deltaY < 0 ? 1.1 : 0.9;
+        zoomAt(factor, e.clientX, e.clientY);
+      }, { passive: false });
+
+      // ==========================================
+      // ГОРЯЧИЕ КЛАВИШИ
+      // ==========================================
+      window.addEventListener('keydown', (e) => {
+        // Если пользователь печатает текст — не перехватываем обычные клавиши
+        if (editingId) return;
+
+        if (e.code === 'Space' && !spacePressed) {
+          spacePressed = true;
+          viewportEl.style.cursor = 'grab';
+        }
+
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+          e.preventDefault();
+          if (e.shiftKey) redo();
+          else undo();
+          return;
+        }
+
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+          e.preventDefault();
+          redo();
+          return;
+        }
+
+        if (e.key === 'Escape') {
+          exitLinkMode();
+          helpPopover.classList.add('hidden');
+          clearModal.classList.add('hidden');
+          selection = { type: null, id: null };
+          renderAll();
+          return;
+        }
+
+        if (e.key === 'Tab' && selection.type === 'node' && selection.id) {
+          e.preventDefault();
+          const node = state.nodes.find(n => n.id === selection.id);
+          if (node) spawnChildNode(node, 'right');
+          return;
+        }
+
+        if (e.key === 'Enter' && (selection.type === 'node' || selection.type === 'sticky') && selection.id) {
+          e.preventDefault();
+          startEditing(selection.id);
+          return;
+        }
+
+        if ((e.key === 'Delete' || e.key === 'Backspace') && selection.type && selection.id) {
+          e.preventDefault();
+          deleteSelected();
+        }
+      });
+
+      window.addEventListener('keyup', (e) => {
+        if (e.code === 'Space') {
+          spacePressed = false;
+          viewportEl.style.cursor = '';
+        }
+      });
+
+      // ==========================================
+      // КНОПКИ ИНТЕРФЕЙСА
+      // ==========================================
+      document.getElementById('btn-add-node').addEventListener('click', () => {
+        const center = screenToWorld(window.innerWidth / 2, window.innerHeight / 2);
+        createNodeAt(center.x - 80 + (Math.random() * 40 - 20), center.y - 26 + (Math.random() * 40 - 20), 'Новый узел', 'white');
+      });
+
+      document.getElementById('btn-add-sticky').addEventListener('click', addStickyToCenter);
+      btnUndo.addEventListener('click', undo);
+      btnRedo.addEventListener('click', redo);
+
+      edgeDeleteBtn.addEventListener('pointerdown', (e) => {
+        e.stopPropagation();
+        deleteSelected();
+      });
+
+      document.getElementById('btn-cancel-link').addEventListener('click', exitLinkMode);
+
+      // Масштаб
+      document.getElementById('btn-zoom-in').addEventListener('click', () => zoomAt(1.2, window.innerWidth / 2, window.innerHeight / 2));
+      document.getElementById('btn-zoom-out').addEventListener('click', () => zoomAt(0.83, window.innerWidth / 2, window.innerHeight / 2));
+      document.getElementById('btn-fit').addEventListener('click', fitToView);
+
+      // Подсказки
+      document.getElementById('btn-help').addEventListener('click', () => helpPopover.classList.toggle('hidden'));
+      document.getElementById('btn-close-help').addEventListener('click', () => helpPopover.classList.add('hidden'));
+
+      // Очистка доски (через модальное окно)
+      document.getElementById('btn-clear').addEventListener('click', () => clearModal.classList.remove('hidden'));
+      document.getElementById('btn-modal-cancel').addEventListener('click', () => clearModal.classList.add('hidden'));
+      document.getElementById('btn-modal-confirm').addEventListener('click', () => {
+        pushHistory();
+        state = { nodes: [], stickies: [], edges: [] };
+        selection = { type: null, id: null };
+        clearModal.classList.add('hidden');
+        renderAll();
+        showToast('Доска очищена');
+      });
+
+      // Экспорт JSON
+      document.getElementById('btn-export').addEventListener('click', () => {
+        const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `mindmap-${new Date().toISOString().slice(0, 10)}.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+        showToast('Файл майндкарты сохранён');
+      });
+
+      // Импорт JSON
+      const importInput = document.getElementById('import-file-input');
+      document.getElementById('btn-import').addEventListener('click', () => importInput.click());
+      importInput.addEventListener('change', (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          try {
+            const data = JSON.parse(ev.target.result);
+            if (!Array.isArray(data.nodes) || !Array.isArray(data.edges)) {
+              throw new Error('Неверный формат файла');
+            }
+            pushHistory();
+            state = {
+              nodes: data.nodes,
+              edges: data.edges,
+              stickies: Array.isArray(data.stickies) ? data.stickies : []
+            };
+            selection = { type: null, id: null };
+            renderAll();
+            fitToView();
+            showToast('Майндкарта успешно загружена');
+          } catch (err) {
+            showToast('Ошибка: некорректный JSON-файл');
+          }
+        };
+        reader.readAsText(file);
+        importInput.value = '';
+      });
+
+      // ==========================================
+      // ИНИЦИАЛИЗАЦИЯ
+      // ==========================================
+      loadInitialData();
+      applyCamera();
+      updateHistoryButtons();
+      renderAll();
+    })();
+  </script>
+</body>
+</html>
